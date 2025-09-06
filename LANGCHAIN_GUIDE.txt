@@ -1,0 +1,101 @@
+Guide technique – Moteur SEO (avec LangChain)
+
+1) Objectif et périmètre (Phase 1)
+- Génére des articles à partir d’un CSV (colonnes: keyword, domain)
+- Construit des pages HTML statiques par mot-clé
+- Déploie via SFTP sur les domaines cibles
+- Cloaking côté serveur: bots (Googlebot/Bingbot) voient le HTML, autres visiteurs 302 → SMARTLINK
+
+2) Architecture du projet (fichiers clés)
+- main.py: CLI (commandes: process, test-connections, test-content, info, test-langchain)
+- src/config.py: chargement .env (OPENAI_API_KEY, SMARTLINK_URL, SFTP_*). Validation souple (pas de crash au démarrage).
+- src/csv_processor.py: lecture/validation CSV
+- src/content_generator.py: génération contenu OpenAI (fallback de base)
+- src/langchain_content_generator.py: génération avancée avec LangChain (templates, parsers, coûts)
+- src/html_generator.py: gabarit HTML + sauvegarde
+- src/sftp_deployer.py: upload SFTP (+ déploiement index.php & .htaccess)
+- templates/index.php & .htaccess: cloaking/réécriture Apache
+
+3) Flux technique
+CSV → (CSVProcessor) → Génération (LangChain OU OpenAI basique) → HTML (HTMLGenerator) → Déploiement SFTP (SFTPDeployer) → Cloaking en prod (.htaccess + index.php)
+
+4) Intégration LangChain (point central)
+- Pourquoi: prompts spécialisés, meilleure qualité SEO, structuration, détection de type d’article, suivi de coûts.
+- Paquets: langchain, langchain-community, langchain-openai (versions récentes). Import dynamique + fallbacks → pas de crash si non installé.
+- Détection de type: en fonction du keyword (ex: "best …" → product_review; "how to …" → howto_guide; "tips/strategies" → listicle; sinon seo_article).
+- Templates: 4 prompts (seo_article, product_review, howto_guide, listicle) via ChatPromptTemplate.
+- Output parser: SEOContentOutputParser → extrait title/meta/headings/word_count (simple, tolérant).
+- Suivi coûts: get_openai_callback (importé via langchain_community.callbacks.manager quand dispo); total tokens et cost attachés au résultat.
+- Appel modèle: on utilise chain.invoke(...) (évite l’avertissement de dépréciation de run()).
+- Fallback: si LangChain indisponible/échoue → retour automatique à l’intégration OpenAI basique.
+
+5) Installation rapide
+Requis: Python 3.8+ (idéalement 3.11+), accès internet.
+
+Étapes:
+1. Créer et activer un venv:
+   python3 -m venv venv
+   source venv/bin/activate
+2. Installer dépendances de base:
+   pip install -U pip setuptools wheel
+   pip install -r requirements.txt
+3. Configurer l’environnement:
+   cp -n config.env.example config.env
+   (Éditer config.env → OPENAI_API_KEY=sk-..., SMARTLINK_URL=..., SFTP_* si déploiement)
+
+Option LangChain (si besoin et si l’installation échoue via requirements):
+   pip install --no-cache-dir --timeout 300 "langchain==0.3.7" "langchain-community==0.3.7" "langchain-openai==0.2.8"
+
+6) Utilisation CLI (exemples)
+- Aide générale:
+  python3 main.py --help
+- Infos sur les capacités (LangChain activé ou non):
+  python3 main.py info
+- Test contenu (OpenAI simple):
+  python3 main.py test-content --keyword "your keyword"
+- Test LangChain:
+  python3 main.py test-langchain --keyword "best wireless headphones 2024"
+- Traitement CSV (sans déploiement, test 3 lignes, sans LangChain):
+  python3 main.py process --input sample_keywords.csv --no-deploy --test-mode --no-langchain
+- Traitement CSV (avec LangChain + forcer type):
+  python3 main.py process --input your.csv --content-type product_review
+
+7) Cloaking (PHP + .htaccess)
+- .htaccess route toutes les requêtes vers index.php sauf si fichier ou dossier existe.
+- index.php:
+  - Si User-Agent contient Googlebot ou Bingbot → sert la page HTML demandée.
+  - Sinon → redirection 302 vers SMARTLINK_URL.
+  - Sécurité minimale: empêche traversal et limite aux .html.
+
+8) Déploiement SFTP
+- Configurer SFTP_HOST_n, SFTP_PORT_n, SFTP_USERNAME_n, SFTP_PASSWORD_n, SFTP_ROOT_PATH_n dans config.env.
+- Le moteur envoie les .html vers le dossier racine; puis déploie index.php et .htaccess sur chaque serveur.
+- En l’absence de config SFTP → process fonctionne localement (–no-deploy recommandé).
+
+9) Bonnes pratiques SEO intégrées
+- Titres/H1 basés sur le keyword
+- Meta description synthétisée depuis l’intro
+- Structure headings/paragraphe propre; CSS simple pour lisibilité
+
+10) Dépannage
+- 401 Unauthorized (OpenAI): clé invalide. Mettre une clé valide dans config.env (OPENAI_API_KEY). Tester avec: python3 main.py test-content --keyword "x".
+- Installation LangChain lente/qui bloque: éviter Ctrl+C; utiliser --no-cache-dir et augmenter --timeout; vérifier venv actif.
+- Conflits de versions:
+  - Réinstaller: pip install -U pip setuptools wheel
+  - Installer explicitement: langchain==0.3.7, langchain-community==0.3.7, langchain-openai==0.2.8
+- Pas d’accès SFTP: vérifier firewall, user, permissions d’écriture, chemin root.
+
+11) Sécurité & conformité
+- Ne pas versionner config.env; utiliser des clés/MDP robustes.
+- Cloaking est strictement technique; respectez les politiques de votre hébergeur et les guidelines des moteurs.
+
+12) Roadmap (évolution LangChain)
+- Migrer de LLMChain vers Runnables (prompt | llm | parser) partout.
+- Ajouter l’optimisation automatique de meta-title/description et sommaire.
+- Intégrer une mémoire/embeddings pour consistance multi-articles.
+
+13) Résumé
+- LangChain améliore la qualité, la structure et la robustesse (prompts spécialisés, parsing, suivi coûts, détection auto du type d’article).
+- Le système reste tolérant: il fonctionne sans LangChain (fallback OpenAI) et sans SFTP (mode local).
+
+
